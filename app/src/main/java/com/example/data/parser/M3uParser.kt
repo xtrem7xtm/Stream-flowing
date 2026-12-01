@@ -63,6 +63,7 @@ object M3uParser {
     ): ParsedM3uPlaylist {
         var playlistEpgUrl: String? = null
         val channels = ArrayList<ParsedM3uChannel>()
+        val seenStreamUrls = HashSet<String>()
 
         var isHlsMediaPlaylist = false
         var currentName: String? = null
@@ -140,24 +141,27 @@ object M3uParser {
 
                     else -> {
                         if (isValidStreamLine(line)) {
-                            val resolvedNumber = currentChNo ?: autoNumber
-                            channels.add(
-                                ParsedM3uChannel(
-                                    name = currentName ?: "$fallbackName #$resolvedNumber",
-                                    streamUrl = line,
-                                    groupTitle = currentGroup.ifBlank { "General" },
-                                    logoUrl = currentLogo,
-                                    tvgId = currentTvgId,
-                                    tvgName = currentTvgName,
-                                    channelNumber = resolvedNumber,
-                                    catchupType = currentCatchup,
-                                    catchupDays = currentCatchupDays,
-                                    catchupSource = currentCatchupSource,
-                                    userAgent = currentUserAgent,
-                                    referrer = currentReferrer
+                            val normalizedUrlKey = line.trim()
+                            if (seenStreamUrls.add(normalizedUrlKey)) {
+                                val resolvedNumber = currentChNo ?: autoNumber
+                                channels.add(
+                                    ParsedM3uChannel(
+                                        name = currentName ?: "$fallbackName #$resolvedNumber",
+                                        streamUrl = normalizedUrlKey,
+                                        groupTitle = currentGroup.ifBlank { "General" },
+                                        logoUrl = currentLogo,
+                                        tvgId = currentTvgId,
+                                        tvgName = currentTvgName,
+                                        channelNumber = resolvedNumber,
+                                        catchupType = currentCatchup,
+                                        catchupDays = currentCatchupDays,
+                                        catchupSource = currentCatchupSource,
+                                        userAgent = currentUserAgent,
+                                        referrer = currentReferrer
+                                    )
                                 )
-                            )
-                            autoNumber++
+                                autoNumber++
+                            }
                             currentName = null
                             currentGroup = "General"
                             currentLogo = null

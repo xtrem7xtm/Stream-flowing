@@ -17,17 +17,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Fullscreen
@@ -38,9 +39,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,6 +49,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +57,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
@@ -70,13 +69,13 @@ import com.example.ui.components.CatchUpBadge
 import com.example.ui.components.ChannelLogoBox
 import com.example.ui.components.EmptyPlaylistHero
 import com.example.ui.components.LiveBadge
+import com.example.ui.components.MorphingStreamLoader
 import com.example.ui.components.SignalStatChip
 import com.example.ui.components.TvFocusCard
 import com.example.ui.components.TvFocusChip
 import com.example.ui.components.TvFocusIconButton
 import com.example.ui.components.VideoPlayerSurface
 import com.example.ui.theme.CatchUpAmber
-import com.example.ui.theme.CyanContainer
 import com.example.ui.theme.DeepSlateSurface
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ElevatedCardSurface
@@ -84,6 +83,7 @@ import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SignalEmerald
 import com.example.ui.theme.SubtleBorder
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import java.text.SimpleDateFormat
@@ -94,6 +94,7 @@ import java.util.Locale
 fun LiveTvScreen(
     channels: List<ChannelEntity>,
     allChannelsCount: Int,
+    backupChannelsCount: Int,
     categories: List<CategorySummary>,
     selectedCategory: String,
     searchQuery: String,
@@ -112,22 +113,21 @@ fun LiveTvScreen(
     onPlayCatchUp: (ChannelEntity, EpgProgramEntity) -> Unit,
     onOpenAddPlaylist: () -> Unit,
     onOpenFileImport: () -> Unit,
-    onLoadPublicTest: () -> Unit,
+    onSwitchServer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (allChannelsCount == 0) {
+    if (allChannelsCount == 0 && backupChannelsCount == 0) {
         Box(
             modifier = modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(20.dp),
             contentAlignment = Alignment.Center
         ) {
             EmptyPlaylistHero(
                 onAddPlaylistClick = onOpenAddPlaylist,
                 onImportFileClick = onOpenFileImport,
-                onLoadPublicTestClick = onLoadPublicTest,
-                modifier = Modifier.widthIn(max = 640.dp)
+                modifier = Modifier.widthIn(max = 600.dp)
             )
         }
         return
@@ -139,12 +139,15 @@ fun LiveTvScreen(
             .associateBy { it.channelTvgId }
     }
 
-    val categoryPills = remember(categories) {
+    val categoryPills = remember(categories, backupChannelsCount) {
         buildList {
             add("All Channels")
             add("Favorites")
             add("Catch-Up TV")
             add("Recent")
+            if (backupChannelsCount > 0) {
+                add("Backup")
+            }
             categories.forEach { add(it.groupTitle) }
         }.distinct()
     }
@@ -153,17 +156,16 @@ fun LiveTvScreen(
         val isWideTvLayout = maxWidth >= 700.dp
 
         if (isWideTvLayout) {
-            // TV / Tablet Dual-Pane Broadcast Console
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                // Left Pane: Search + Category Chips + Channel List
+                // Left Pane: High-density Broadcast Channel Zapper
                 Column(
                     modifier = Modifier
-                        .weight(0.44f)
+                        .weight(0.42f)
                         .fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -187,10 +189,10 @@ fun LiveTvScreen(
                     )
                 }
 
-                // Right Pane: Live Preview Player Stage + EPG & Catch-Up Deck
+                // Right Pane: Cinema Live Video Stage + Program Info
                 Column(
                     modifier = Modifier
-                        .weight(0.56f)
+                        .weight(0.58f)
                         .fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -203,6 +205,7 @@ fun LiveTvScreen(
                         onNextChannel = onNextChannel,
                         onPreviousChannel = onPreviousChannel,
                         onOpenFullscreen = onOpenFullscreen,
+                        onSwitchServer = onSwitchServer,
                         onSelectFirstChannel = {
                             channels.firstOrNull()?.let { onPlayChannel(it, false) }
                         }
@@ -225,7 +228,6 @@ fun LiveTvScreen(
                 }
             }
         } else {
-            // Mobile Portrait Layout: Pinned Preview + Categories + Channel List
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -241,6 +243,7 @@ fun LiveTvScreen(
                     onNextChannel = onNextChannel,
                     onPreviousChannel = onPreviousChannel,
                     onOpenFullscreen = onOpenFullscreen,
+                    onSwitchServer = onSwitchServer,
                     onSelectFirstChannel = {
                         channels.firstOrNull()?.let { onPlayChannel(it, false) }
                     }
@@ -282,10 +285,17 @@ private fun HeaderAndSearchRow(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
-            placeholder = { Text("Search channels...", color = TextSecondary) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = ElectricCyan) },
+            placeholder = { Text("Search channels by name...", color = TextMuted) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextSecondary) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchQueryChange("") }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear search", tint = TextSecondary)
+                    }
+                }
+            },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = ElectricCyan,
                 unfocusedBorderColor = SubtleBorder,
@@ -300,7 +310,7 @@ private fun HeaderAndSearchRow(
         )
         TvFocusCard(
             onClick = onAddPlaylistClick,
-            containerColor = CyanContainer,
+            containerColor = ElevatedCardSurface,
             modifier = Modifier
                 .size(52.dp)
                 .testTag("quick_add_playlist_button")
@@ -309,7 +319,7 @@ private fun HeaderAndSearchRow(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Playlist", tint = ElectricCyan)
+                Icon(Icons.Default.Add, contentDescription = "Add Playlist", tint = TextPrimary)
             }
         }
     }
@@ -323,7 +333,7 @@ private fun CategoryFilterBar(
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(vertical = 4.dp)
+        contentPadding = PaddingValues(vertical = 2.dp)
     ) {
         items(categories, key = { it }) { category ->
             TvFocusChip(
@@ -355,9 +365,24 @@ private fun ChannelListColumn(
         return
     }
 
+    val nowMs = System.currentTimeMillis()
+    val listState = rememberLazyListState()
+    LaunchedEffect(activeChannelId, channels.size) {
+        if (activeChannelId != null && channels.isNotEmpty()) {
+            val idx = channels.indexOfFirst { it.id == activeChannelId }
+            if (idx >= 0) {
+                val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == idx }
+                if (!visible) {
+                    listState.scrollToItem(idx)
+                }
+            }
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         contentPadding = PaddingValues(bottom = 12.dp)
     ) {
         items(channels, key = { it.id }) { channel ->
@@ -367,79 +392,81 @@ private fun ChannelListColumn(
             TvFocusCard(
                 onClick = { onPlayChannel(channel, isPlaying) },
                 isSelected = isPlaying,
+                shape = RoundedCornerShape(10.dp),
+                containerColor = DeepSlateSurface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("channel_card_${channel.id}")
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ChannelLogoBox(
-                        name = channel.name,
-                        logoUrl = channel.logoUrl,
-                        size = 46.dp
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "%02d".format(channel.channelNumber),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ElectricCyan
-                            )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(11.dp)
+                    ) {
+                        Text(
+                            text = "%03d".format(channel.channelNumber),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isPlaying) ElectricCyan else TextMuted
+                        )
+                        ChannelLogoBox(
+                            name = channel.name,
+                            logoUrl = channel.logoUrl,
+                            size = 40.dp
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = channel.name,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
                                 color = if (isPlaying) ElectricCyan else TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        }
-                        if (currentProg != null) {
                             Text(
-                                text = currentProg.title,
+                                text = currentProg?.title ?: channel.groupTitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        } else {
-                            Text(
-                                text = channel.groupTitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        }
+
+                        if (channel.supportsCatchUp) {
+                            Icon(
+                                imageVector = Icons.Default.History,
+                                contentDescription = "Catch-Up Supported",
+                                tint = CatchUpAmber,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        if (isPlaying) {
+                            LiveBadge()
+                        }
+                        IconButton(
+                            onClick = { onToggleFavorite(channel) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (channel.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                contentDescription = "Toggle Favorite",
+                                tint = if (channel.isFavorite) LiveCrimson else TextMuted,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
 
-                    if (channel.supportsCatchUp) {
-                        Icon(
-                            imageVector = Icons.Default.History,
-                            contentDescription = "Catch-Up Supported",
-                            tint = CatchUpAmber,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    if (isPlaying) {
-                        LiveBadge()
-                    }
-                    IconButton(
-                        onClick = { onToggleFavorite(channel) },
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (channel.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "Toggle Favorite",
-                            tint = if (channel.isFavorite) LiveCrimson else TextSecondary,
-                            modifier = Modifier.size(20.dp)
+                    if (currentProg != null) {
+                        val total = (currentProg.endTimeMs - currentProg.startTimeMs).coerceAtLeast(1L)
+                        val progress = ((nowMs - currentProg.startTimeMs).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = if (isPlaying) ElectricCyan else TextMuted,
+                            trackColor = Color.Transparent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
                         )
                     }
                 }
@@ -458,12 +485,13 @@ private fun LivePreviewStage(
     onNextChannel: () -> Unit,
     onPreviousChannel: () -> Unit,
     onOpenFullscreen: () -> Unit,
+    onSwitchServer: () -> Unit,
     onSelectFirstChannel: () -> Unit
 ) {
     val activeChannel = playerState.currentChannel
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = Color.Black,
         border = BorderStroke(1.dp, SubtleBorder),
         modifier = Modifier.fillMaxWidth()
@@ -489,86 +517,100 @@ private fun LivePreviewStage(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(ObsidianBg.copy(alpha = 0.45f)),
+                                .background(ObsidianBg.copy(alpha = 0.25f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(color = ElectricCyan, modifier = Modifier.size(32.dp))
+                            MorphingStreamLoader(size = 34.dp)
                         }
                     }
 
-                    // Top telemetry badges
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
                             .padding(10.dp)
-                            .align(Alignment.TopCenter),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .align(Alignment.TopStart),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (playerState.isCatchUpMode) CatchUpBadge() else LiveBadge()
-                            if (playerState.videoHeight > 0) {
-                                SignalStatChip("${playerState.videoHeight}p", ElectricCyan)
-                            }
-                            SignalStatChip("BUF ${playerState.bufferedSeconds}s", SignalEmerald)
+                        if (playerState.isCatchUpMode) CatchUpBadge() else LiveBadge()
+                        if (playerState.videoHeight > 0) {
+                            SignalStatChip("${playerState.videoHeight}p", TextPrimary)
                         }
-                        Surface(
-                            color = ObsidianBg.copy(alpha = 0.72f),
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clickable(onClick = onOpenFullscreen)
-                                .testTag("enter_fullscreen_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Fullscreen,
-                                    contentDescription = "Fullscreen",
-                                    tint = ElectricCyan
+                        SignalStatChip("${playerState.bufferedSeconds}s", SignalEmerald)
+                        if (playerState.totalServers > 1) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, SubtleBorder),
+                                modifier = Modifier.clickable(onClick = onSwitchServer)
+                            ) {
+                                Text(
+                                    text = "SRV ${playerState.activeServerIndex + 1}/${playerState.totalServers}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ElectricCyan,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                 )
                             }
+                        }
+                    }
+
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, SubtleBorder),
+                        modifier = Modifier
+                            .padding(10.dp)
+                            .size(36.dp)
+                            .align(Alignment.BottomEnd)
+                            .clickable(onClick = onOpenFullscreen)
+                            .testTag("enter_fullscreen_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = "Fullscreen",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 } else {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.linearGradient(listOf(DeepSlateSurface, ObsidianBg))
-                            ),
+                            .background(Brush.verticalGradient(listOf(DeepSlateSurface, ObsidianBg))),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
                                 imageVector = Icons.Default.LiveTv,
                                 contentDescription = null,
-                                tint = ElectricCyan,
-                                modifier = Modifier.size(42.dp)
+                                tint = TextSecondary,
+                                modifier = Modifier.size(38.dp)
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                text = "Select any channel to start streaming",
+                                text = "Select a channel to begin playback",
                                 style = MaterialTheme.typography.titleSmall,
-                                color = TextPrimary
+                                color = TextSecondary
                             )
                         }
                     }
                 }
             }
 
-            // Preview Control Bar
             if (activeChannel != null) {
+                HorizontalDivider(color = SubtleBorder, thickness = 1.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(ElevatedCardSurface)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .background(DeepSlateSurface)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${activeChannel.channelNumber}. ${activeChannel.name}",
+                            text = "%03d  %s".format(activeChannel.channelNumber, activeChannel.name),
                             style = MaterialTheme.typography.titleSmall,
                             color = TextPrimary,
                             maxLines = 1,
@@ -590,7 +632,7 @@ private fun LivePreviewStage(
                             Icon(
                                 imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 contentDescription = "Play or Pause",
-                                tint = ElectricCyan
+                                tint = TextPrimary
                             )
                         }
                         TvFocusIconButton(onClick = onNextChannel) {
@@ -614,7 +656,7 @@ private fun ChannelEpgCatchUpDeck(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = DeepSlateSurface,
         border = BorderStroke(1.dp, SubtleBorder),
         modifier = modifier.fillMaxWidth()
@@ -626,7 +668,7 @@ private fun ChannelEpgCatchUpDeck(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Program Schedule & Catch-Up",
+                    text = "Program Guide",
                     style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary
                 )
@@ -637,7 +679,7 @@ private fun ChannelEpgCatchUpDeck(
             Spacer(Modifier.height(8.dp))
             if (programs.isEmpty()) {
                 Text(
-                    text = "No EPG guide loaded for this channel yet. Add an XMLTV EPG URL in TV Guide or Playlists.",
+                    text = "No EPG schedule linked for this channel yet. Sync an XMLTV EPG URL in TV Guide.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -650,9 +692,7 @@ private fun ChannelEpgCatchUpDeck(
                         val canCatchUp = isPast && channel.supportsCatchUp
 
                         TvFocusCard(
-                            onClick = {
-                                if (canCatchUp) onPlayCatchUp(prog)
-                            },
+                            onClick = { if (canCatchUp) onPlayCatchUp(prog) },
                             isSelected = isLive,
                             containerColor = ElevatedCardSurface
                         ) {
@@ -663,16 +703,16 @@ private fun ChannelEpgCatchUpDeck(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "${formatClock(prog.startTimeMs)} - ${formatClock(prog.endTimeMs)}",
+                                        text = "${formatClock(prog.startTimeMs)} – ${formatClock(prog.endTimeMs)}",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = ElectricCyan
+                                        color = if (isLive) ElectricCyan else TextSecondary
                                     )
                                     when {
                                         isLive -> LiveBadge()
-                                        canCatchUp -> SignalStatChip("TAP TO REPLAY", CatchUpAmber)
+                                        canCatchUp -> SignalStatChip("REPLAY", CatchUpAmber)
                                     }
                                 }
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(3.dp))
                                 Text(
                                     text = prog.title,
                                     style = MaterialTheme.typography.titleSmall,
@@ -690,7 +730,7 @@ private fun ChannelEpgCatchUpDeck(
                                         trackColor = SubtleBorder,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(3.dp)
+                                            .height(2.5.dp)
                                             .clip(RoundedCornerShape(2.dp))
                                     )
                                 }

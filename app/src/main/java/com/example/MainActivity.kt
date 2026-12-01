@@ -13,6 +13,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,6 +35,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,6 +87,7 @@ import com.example.ui.SyncStatus
 import com.example.ui.components.AddPlaylistDialog
 import com.example.ui.components.ChannelLogoBox
 import com.example.ui.components.LiveBadge
+import com.example.ui.components.StreamFlowLaunchScreen
 import com.example.ui.player.FullscreenPlayerOverlay
 import com.example.ui.screens.ChannelsScreen
 import com.example.ui.screens.EpgGuideScreen
@@ -152,6 +157,7 @@ private fun StreamFlowApp(
     val isFullscreen by viewModel.isFullscreenPlayer.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val allChannels by viewModel.allChannels.collectAsStateWithLifecycle()
+    val backupChannels by viewModel.backupChannels.collectAsStateWithLifecycle()
     val filteredChannels by viewModel.filteredChannels.collectAsStateWithLifecycle()
     val favoriteChannels by viewModel.favoriteChannels.collectAsStateWithLifecycle()
     val recentChannels by viewModel.recentChannels.collectAsStateWithLifecycle()
@@ -161,7 +167,9 @@ private fun StreamFlowApp(
     val epgPrograms by viewModel.epgPrograms.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val player by viewModel.playerManager.playerFlow.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val isAppReady by viewModel.isAppReady.collectAsStateWithLifecycle()
 
     var showAddPlaylistDialog by remember { mutableStateOf(false) }
     var pendingFilePlaylistName by remember { mutableStateOf("") }
@@ -219,9 +227,9 @@ private fun StreamFlowApp(
                         contentColor = TextSecondary,
                         header = {
                             Surface(
-                                color = CyanContainer,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                                color = ElevatedCardSurface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, SubtleBorder),
                                 modifier = Modifier.padding(top = 8.dp, bottom = 12.dp)
                             ) {
                                 Icon(
@@ -230,7 +238,7 @@ private fun StreamFlowApp(
                                     tint = ElectricCyan,
                                     modifier = Modifier
                                         .padding(10.dp)
-                                        .size(24.dp)
+                                        .size(22.dp)
                                 )
                             }
                         },
@@ -258,9 +266,9 @@ private fun StreamFlowApp(
                                     )
                                 },
                                 colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = ElectricCyan,
-                                    selectedTextColor = ElectricCyan,
-                                    indicatorColor = CyanContainer,
+                                    selectedIconColor = TextPrimary,
+                                    selectedTextColor = TextPrimary,
+                                    indicatorColor = com.example.ui.theme.AzureBlue.copy(alpha = 0.25f),
                                     unselectedIconColor = TextSecondary,
                                     unselectedTextColor = TextSecondary
                                 ),
@@ -275,6 +283,7 @@ private fun StreamFlowApp(
                             viewModel = viewModel,
                             playlists = playlists,
                             allChannels = allChannels,
+                            backupChannels = backupChannels,
                             filteredChannels = filteredChannels,
                             favoriteChannels = favoriteChannels,
                             recentChannels = recentChannels,
@@ -283,6 +292,7 @@ private fun StreamFlowApp(
                             searchQuery = searchQuery,
                             epgPrograms = epgPrograms,
                             preferences = preferences,
+                            player = player,
                             playerState = playerState,
                             onOpenAddPlaylist = { showAddPlaylistDialog = true },
                             onOpenFileImport = { openFileImport("", null) }
@@ -302,7 +312,7 @@ private fun StreamFlowApp(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .windowInsetsPadding(WindowInsets(top = 0.dp))
+                                    .statusBarsPadding()
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -439,6 +449,7 @@ private fun StreamFlowApp(
                             viewModel = viewModel,
                             playlists = playlists,
                             allChannels = allChannels,
+                            backupChannels = backupChannels,
                             filteredChannels = filteredChannels,
                             favoriteChannels = favoriteChannels,
                             recentChannels = recentChannels,
@@ -447,6 +458,7 @@ private fun StreamFlowApp(
                             searchQuery = searchQuery,
                             epgPrograms = epgPrograms,
                             preferences = preferences,
+                            player = player,
                             playerState = playerState,
                             onOpenAddPlaylist = { showAddPlaylistDialog = true },
                             onOpenFileImport = { openFileImport("", null) }
@@ -482,10 +494,10 @@ private fun StreamFlowApp(
             }
 
             FullscreenPlayerOverlay(
-                player = viewModel.playerManager.player,
+                player = player,
                 playerState = playerState,
                 preferences = preferences,
-                channels = filteredChannels.ifEmpty { allChannels },
+                channels = filteredChannels.ifEmpty { allChannels.ifEmpty { backupChannels } },
                 currentProgram = currentProg,
                 nextProgram = nextProg,
                 onCloseFullscreen = { viewModel.closeFullscreen() },
@@ -504,8 +516,10 @@ private fun StreamFlowApp(
                     viewModel.setAspectRatioMode(next)
                 },
                 onEnterPip = onEnterPip,
+                onSwitchServer = { viewModel.switchBackupServer() },
                 onSelectBufferProfile = { viewModel.setBufferProfile(it) },
                 onSelectQualityCap = { viewModel.setQualityCap(it) },
+                onSelectVideoTrack = { viewModel.selectVideoTrack(it) },
                 onSelectAudioTrack = { viewModel.selectAudioTrack(it) },
                 onSelectSubtitleTrack = { viewModel.selectSubtitleTrack(it) }
             )
@@ -517,9 +531,18 @@ private fun StreamFlowApp(
                 onDismiss = { showAddPlaylistDialog = false },
                 onAddUrl = { name, url, epg -> viewModel.addPlaylistFromUrl(name, url, epg) },
                 onAddRawText = { name, raw, epg -> viewModel.addPlaylistFromText(name, raw, epg) },
-                onPickLocalFile = { name, epg -> openFileImport(name, epg) },
-                onLoadPublicTest = { viewModel.loadPublicTestStreams() }
+                onPickLocalFile = { name, epg -> openFileImport(name, epg) }
             )
+        }
+
+        // Seamless Launch Animation Overlay (eliminates startup black screen)
+        AnimatedVisibility(
+            visible = !isAppReady,
+            exit = fadeOut(animationSpec = tween(durationMillis = 420)) +
+                scaleOut(targetScale = 1.04f, animationSpec = tween(durationMillis = 420)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            StreamFlowLaunchScreen()
         }
     }
 }
@@ -530,6 +553,7 @@ private fun StreamFlowMainContent(
     viewModel: StreamFlowViewModel,
     playlists: List<com.example.data.local.PlaylistEntity>,
     allChannels: List<com.example.data.local.ChannelEntity>,
+    backupChannels: List<com.example.data.local.ChannelEntity>,
     filteredChannels: List<com.example.data.local.ChannelEntity>,
     favoriteChannels: List<com.example.data.local.ChannelEntity>,
     recentChannels: List<com.example.data.local.ChannelEntity>,
@@ -538,6 +562,7 @@ private fun StreamFlowMainContent(
     searchQuery: String,
     epgPrograms: List<com.example.data.local.EpgProgramEntity>,
     preferences: com.example.data.local.PlayerPreferences,
+    player: androidx.media3.common.Player,
     playerState: com.example.player.PlayerUiState,
     onOpenAddPlaylist: () -> Unit,
     onOpenFileImport: () -> Unit
@@ -547,11 +572,12 @@ private fun StreamFlowMainContent(
             LiveTvScreen(
                 channels = filteredChannels,
                 allChannelsCount = allChannels.size,
+                backupChannelsCount = backupChannels.size,
                 categories = categories,
                 selectedCategory = selectedCategory,
                 searchQuery = searchQuery,
                 epgPrograms = epgPrograms,
-                player = viewModel.playerManager.player,
+                player = player,
                 playerState = playerState,
                 preferences = preferences,
                 onSelectCategory = { viewModel.selectCategory(it) },
@@ -565,12 +591,13 @@ private fun StreamFlowMainContent(
                 onPlayCatchUp = { ch, prog -> viewModel.playCatchUpProgram(ch, prog) },
                 onOpenAddPlaylist = onOpenAddPlaylist,
                 onOpenFileImport = onOpenFileImport,
-                onLoadPublicTest = { viewModel.loadPublicTestStreams() }
+                onSwitchServer = { viewModel.switchBackupServer() }
             )
         }
         AppDestination.CHANNELS -> {
             ChannelsScreen(
                 allChannels = allChannels,
+                backupChannels = backupChannels,
                 favoriteChannels = favoriteChannels,
                 recentChannels = recentChannels,
                 categories = categories,
@@ -580,8 +607,7 @@ private fun StreamFlowMainContent(
                 onPlayChannel = { ch -> viewModel.playChannel(ch, openFull = true) },
                 onToggleFavorite = { viewModel.toggleFavorite(it) },
                 onOpenAddPlaylist = onOpenAddPlaylist,
-                onOpenFileImport = onOpenFileImport,
-                onLoadPublicTest = { viewModel.loadPublicTestStreams() }
+                onOpenFileImport = onOpenFileImport
             )
         }
         AppDestination.EPG_GUIDE -> {
@@ -599,7 +625,6 @@ private fun StreamFlowMainContent(
                 playlists = playlists,
                 onOpenAddPlaylist = onOpenAddPlaylist,
                 onOpenFileImport = onOpenFileImport,
-                onLoadPublicTest = { viewModel.loadPublicTestStreams() },
                 onSyncPlaylist = { viewModel.syncPlaylist(it) },
                 onToggleActive = { viewModel.togglePlaylistActive(it) },
                 onDeletePlaylist = { viewModel.deletePlaylist(it) }

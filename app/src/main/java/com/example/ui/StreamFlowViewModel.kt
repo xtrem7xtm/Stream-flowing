@@ -18,15 +18,18 @@ import com.example.data.repository.StreamRepository
 import com.example.player.PlayerUiState
 import com.example.player.StreamPlayerManager
 import com.example.player.TrackOption
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class AppDestination(val label: String) {
     LIVE_TV("Live TV"),
@@ -69,13 +72,38 @@ class StreamFlowViewModel(application: Application) : AndroidViewModel(applicati
     private val _syncStatus = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
 
+    private val _isAppReady = MutableStateFlow(false)
+    val isAppReady: StateFlow<Boolean> = _isAppReady.asStateFlow()
+
     val playlists: StateFlow<List<PlaylistEntity>> = repository.observePlaylists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allChannels: StateFlow<List<ChannelEntity>> = repository.observeActiveChannels()
+    private val rawActiveChannels: StateFlow<List<ChannelEntity>> = repository.observeActiveChannels()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val categories: StateFlow<List<CategorySummary>> = repository.observeCategories()
+    private val groupedChannelsAndMirrors: StateFlow<ChannelGroupingResult> =
+        rawActiveChannels.map { rawList ->
+            ChannelOrganizer.separateRealAndBackupChannels(rawList)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ChannelGroupingResult())
+
+    val allChannels: StateFlow<List<ChannelEntity>> = groupedChannelsAndMirrors
+        .map { it.realChannels }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val backupChannels: StateFlow<List<ChannelEntity>> = groupedChannelsAndMirrors
+        .map { it.backupChannels }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val backupUrlsByChannelId: StateFlow<Map<Long, List<String>>> = groupedChannelsAndMirrors
+        .map { it.backupUrlsByChannelId }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val categories: StateFlow<List<CategorySummary>> = allChannels
+        .map { channels ->
+            channels.groupBy { it.groupTitle }
+                .map { (group, items) -> CategorySummary(group, items.size) }
+                .sortedWith(compareByDescending<CategorySummary> { it.channelCount }.thenBy { it.groupTitle })
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val preferences: StateFlow<PlayerPreferences> = settingsRepo.preferencesFlow
@@ -92,50 +120,78 @@ class StreamFlowViewModel(application: Application) : AndroidViewModel(applicati
 
     val filteredChannels: StateFlow<List<ChannelEntity>> = combine(
         allChannels,
+        backupChannels,
         selectedCategory,
         searchQuery
-    ) { channels, category, query ->
+    ) { realList, backupList, category, query ->
         val trimmedQuery = query.trim()
-        channels.filter { ch ->
-            val matchesCategory = when (category) {
-                "All Channels" -> true
-                "Favorites" -> ch.isFavorite
-                "Recent" -> ch.lastWatchedAt > 0L
-                "Catch-Up TV" -> ch.supportsCatchUp
-                else -> ch.groupTitle.equals(category, ignoreCase = true)
+        val combinedAll = realList + backupList
+        val baseList = when (category) {
+            "All Channels" -> realList.ifEmpty { backupList }
+            "Backup" -> backupList
+            "Favorites" -> combinedAll.filter { it.isFavorite }
+            "Recent" -> combinedAll.filter { it.lastWatchedAt > 0L }.sortedByDescending { it.lastWatchedAt }
+            "Catch-Up TV" -> realList.filter { it.supportsCatchUp }
+            else -> realList.filter { it.groupTitle.equals(category, ignoreCase = true) }
+        }
+        if (trimmedQuery.isEmpty()) {
+            baseList
+        } else {
+            baseList.filter { ch ->
+                ch.name.contains(trimmedQuery, ignoreCase = true)
             }
-            val matchesSearch = trimmedQuery.isEmpty() ||
-                ch.name.contains(trimmedQuery, ignoreCase = true) ||
-                ch.groupTitle.contains(trimmedQuery, ignoreCase = true)
-            matchesCategory && matchesSearch
-        }.let { list ->
-            if (category == "Recent") list.sortedByDescending { it.lastWatchedAt } else list
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val favoriteChannels: StateFlow<List<ChannelEntity>> = combine(allChannels) { (list) ->
-        list.filter { it.isFavorite }
+    val favoriteChannels: StateFlow<List<ChannelEntity>> = combine(allChannels, backupChannels) { realList, backupList ->
+        (realList + backupList).filter { it.isFavorite }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val recentChannels: StateFlow<List<ChannelEntity>> = combine(allChannels) { (list) ->
-        list.filter { it.lastWatchedAt > 0L }.sortedByDescending { it.lastWatchedAt }.take(12)
+    val recentChannels: StateFlow<List<ChannelEntity>> = combine(allChannels, backupChannels) { realList, backupList ->
+        (realList + backupList).filter { it.lastWatchedAt > 0L }.sortedByDescending { it.lastWatchedAt }.take(12)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
+        viewModelScope.launch {
+            val startMs = System.currentTimeMillis()
+            val prefs = settingsRepo.preferencesFlow.first()
+            playerManager.applyBufferProfile(prefs.bufferProfile)
+            playerManager.applyQualityCap(prefs.qualityCap)
+            playerManager.setAutoReconnect(prefs.autoReconnect)
+
+            val raw = repository.observeActiveChannels().first()
+            val grouped = ChannelOrganizer.separateRealAndBackupChannels(raw)
+            val allCandidates = grouped.realChannels + grouped.backupChannels
+
+            val targetChannel = if (prefs.lastChannelId > 0) {
+                allCandidates.firstOrNull { it.id == prefs.lastChannelId }
+            } else {
+                null
+            } ?: grouped.realChannels.firstOrNull() ?: grouped.backupChannels.firstOrNull()
+
+            if (targetChannel != null) {
+                val backups = grouped.backupUrlsByChannelId[targetChannel.id].orEmpty()
+                playerManager.playChannel(targetChannel, backups)
+                if (prefs.lastChannelId != targetChannel.id) {
+                    settingsRepo.setLastChannelId(targetChannel.id)
+                }
+                withTimeoutOrNull(1200L) {
+                    playerManager.state.first { !it.isBuffering || it.errorMessage != null || it.isPlaying }
+                }
+            }
+
+            val elapsed = System.currentTimeMillis() - startMs
+            val minSplashMs = 1500L
+            if (elapsed < minSplashMs) {
+                delay(minSplashMs - elapsed)
+            }
+            _isAppReady.value = true
+        }
         viewModelScope.launch {
             preferences.collect { prefs ->
                 playerManager.applyBufferProfile(prefs.bufferProfile)
                 playerManager.applyQualityCap(prefs.qualityCap)
                 playerManager.setAutoReconnect(prefs.autoReconnect)
-            }
-        }
-        viewModelScope.launch {
-            val prefs = settingsRepo.preferencesFlow.first()
-            if (prefs.lastChannelId > 0) {
-                val channels = repository.observeActiveChannels().first()
-                channels.firstOrNull { it.id == prefs.lastChannelId }?.let { ch ->
-                    playerManager.playChannel(ch)
-                }
             }
         }
     }
@@ -163,7 +219,8 @@ class StreamFlowViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun playChannel(channel: ChannelEntity, openFull: Boolean = false) {
-        playerManager.playChannel(channel)
+        val backups = backupUrlsByChannelId.value[channel.id].orEmpty()
+        playerManager.playChannel(channel, backups)
         if (openFull) {
             _isFullscreenPlayer.value = true
         }
@@ -171,6 +228,10 @@ class StreamFlowViewModel(application: Application) : AndroidViewModel(applicati
             repository.markChannelWatched(channel.id)
             settingsRepo.setLastChannelId(channel.id)
         }
+    }
+
+    fun switchBackupServer() {
+        playerManager.switchServer()
     }
 
     fun playCatchUpProgram(channel: ChannelEntity, program: EpgProgramEntity) {
@@ -211,6 +272,18 @@ class StreamFlowViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private suspend fun autoStartFirstChannelIfNeeded() {
+        if (playerState.value.currentChannel != null) return
+        val raw = repository.observeActiveChannels().first()
+        val grouped = ChannelOrganizer.separateRealAndBackupChannels(raw)
+        val firstCh = grouped.realChannels.firstOrNull() ?: grouped.backupChannels.firstOrNull()
+        if (firstCh != null) {
+            val backups = grouped.backupUrlsByChannelId[firstCh.id].orEmpty()
+            playerManager.playChannel(firstCh, backups)
+            settingsRepo.setLastChannelId(firstCh.id)
+        }
+    }
+
     fun addPlaylistFromUrl(name: String, url: String, epgUrl: String?) {
         viewModelScope.launch {
             _syncStatus.value = SyncStatus.Loading("Fetching M3U channels...")
@@ -219,11 +292,7 @@ class StreamFlowViewModel(application: Application) : AndroidViewModel(applicati
                     _syncStatus.value = SyncStatus.Success(
                         "Loaded ${playlist.channelCount} channels from ${playlist.name}"
                     )
-                    // Auto-start first channel if nothing playing
-                    if (playerState.value.currentChannel == null) {
-                        val firstCh = repository.observeActiveChannels().first().firstOrNull()
-                        if (firstCh != null) playChannel(firstCh, openFull = false)
-                    }
+                    autoStartFirstChannelIfNeeded()
                 }
                 .onFailure { err ->
                     _syncStatus.value = SyncStatus.Error(err.message ?: "Failed to load M3U URL")
@@ -239,6 +308,7 @@ class StreamFlowViewModel(application: Application) : AndroidViewModel(applicati
                     _syncStatus.value = SyncStatus.Success(
                         "Imported ${playlist.channelCount} channels into ${playlist.name}"
                     )
+                    autoStartFirstChannelIfNeeded()
                 }
                 .onFailure { err ->
                     _syncStatus.value = SyncStatus.Error(err.message ?: "Failed to parse M3U text")
@@ -254,28 +324,10 @@ class StreamFlowViewModel(application: Application) : AndroidViewModel(applicati
                     _syncStatus.value = SyncStatus.Success(
                         "Imported ${playlist.channelCount} channels from file"
                     )
+                    autoStartFirstChannelIfNeeded()
                 }
                 .onFailure { err ->
                     _syncStatus.value = SyncStatus.Error(err.message ?: "Could not read M3U file")
-                }
-        }
-    }
-
-    fun loadPublicTestStreams() {
-        viewModelScope.launch {
-            _syncStatus.value = SyncStatus.Loading("Loading public HLS test channels...")
-            repository.loadPublicTestStreamsPlaylist()
-                .onSuccess { playlist ->
-                    _syncStatus.value = SyncStatus.Success(
-                        "Loaded ${playlist.channelCount} public HLS channels + EPG guide"
-                    )
-                    if (playerState.value.currentChannel == null) {
-                        val firstCh = repository.observeActiveChannels().first().firstOrNull()
-                        if (firstCh != null) playChannel(firstCh, openFull = false)
-                    }
-                }
-                .onFailure { err ->
-                    _syncStatus.value = SyncStatus.Error(err.message ?: "Failed to load test streams")
                 }
         }
     }
@@ -286,6 +338,7 @@ class StreamFlowViewModel(application: Application) : AndroidViewModel(applicati
             repository.syncPlaylist(playlistId)
                 .onSuccess { count ->
                     _syncStatus.value = SyncStatus.Success("Synced $count channels")
+                    autoStartFirstChannelIfNeeded()
                 }
                 .onFailure { err ->
                     _syncStatus.value = SyncStatus.Error(err.message ?: "Sync failed")
@@ -310,6 +363,7 @@ class StreamFlowViewModel(application: Application) : AndroidViewModel(applicati
     fun togglePlaylistActive(playlist: PlaylistEntity) {
         viewModelScope.launch {
             repository.togglePlaylistActive(playlist.id, !playlist.isActive)
+            autoStartFirstChannelIfNeeded()
         }
     }
 
@@ -341,9 +395,111 @@ class StreamFlowViewModel(application: Application) : AndroidViewModel(applicati
 
     fun selectAudioTrack(option: TrackOption) = playerManager.selectAudioTrack(option)
     fun selectSubtitleTrack(option: TrackOption?) = playerManager.selectSubtitleTrack(option)
+    fun selectVideoTrack(option: TrackOption?) = playerManager.selectVideoTrack(option)
 
     override fun onCleared() {
         super.onCleared()
         playerManager.release()
+    }
+
+}
+
+internal data class ChannelGroupingResult(
+    val realChannels: List<ChannelEntity> = emptyList(),
+    val backupChannels: List<ChannelEntity> = emptyList(),
+    val backupUrlsByChannelId: Map<Long, List<String>> = emptyMap()
+)
+
+internal object ChannelOrganizer {
+    private val backupGroupRegex = Regex("""\b(backups?|mirrors?)\b""", RegexOption.IGNORE_CASE)
+    private val backupNameRegex = Regex("""\b(backups?|mirrors?)\b""", RegexOption.IGNORE_CASE)
+    private val trailingServerRegex = Regex("""\s*[-|(\[]?\s*(backup|mirror|server\s*\d+|alt\s*\d*)\s*[\)\]]?$""", RegexOption.IGNORE_CASE)
+
+    fun separateRealAndBackupChannels(rawList: List<ChannelEntity>): ChannelGroupingResult {
+        if (rawList.isEmpty()) return ChannelGroupingResult()
+
+        val uniqueByStream = rawList.distinctBy { it.streamUrl.trim() }
+        val (rawBackups, rawReals) = uniqueByStream.partition { isBackupChannel(it) }
+
+        val backupUrlsByKey = HashMap<String, MutableList<String>>()
+        for (bk in rawBackups) {
+            val key = normalizeChannelKey(bk.name, bk.streamUrl)
+            backupUrlsByKey.getOrPut(key) { mutableListOf() }.add(bk.streamUrl.trim())
+        }
+
+        // Deduplicate real channels by normalized name
+        val groupedReals = linkedMapOf<String, MutableList<ChannelEntity>>()
+        for (ch in rawReals) {
+            val key = normalizeChannelKey(ch.name, ch.streamUrl)
+            groupedReals.getOrPut(key) { mutableListOf() }.add(ch)
+        }
+
+        val mergedReals = ArrayList<ChannelEntity>(groupedReals.size)
+        val mirrorMap = HashMap<Long, List<String>>(groupedReals.size)
+
+        var realNum = 1
+        for ((key, group) in groupedReals) {
+            val primary = group.first()
+            val anyFavorite = group.any { it.isFavorite }
+            val latestWatched = group.maxOf { it.lastWatchedAt }
+            val ownUrls = group.map { it.streamUrl.trim() }
+            val linkedBackupUrls = backupUrlsByKey[key].orEmpty()
+            val allUrls = (ownUrls + linkedBackupUrls).distinct()
+
+            val resolvedChannel = primary.copy(
+                channelNumber = realNum++,
+                isFavorite = anyFavorite,
+                lastWatchedAt = latestWatched
+            )
+            mergedReals.add(resolvedChannel)
+            if (allUrls.size > 1) {
+                mirrorMap[resolvedChannel.id] = allUrls
+            }
+        }
+
+        // Keep all backup channels in a dedicated list with server numbering per channel name
+        val backupCountByKey = HashMap<String, Int>()
+        for (bk in rawBackups) {
+            val key = normalizeChannelKey(bk.name, bk.streamUrl)
+            backupCountByKey[key] = (backupCountByKey[key] ?: 0) + 1
+        }
+
+        val backupSeenByKey = HashMap<String, Int>()
+        val organizedBackups = ArrayList<ChannelEntity>(rawBackups.size)
+        rawBackups.forEachIndexed { index, bk ->
+            val key = normalizeChannelKey(bk.name, bk.streamUrl)
+            val totalForKey = backupCountByKey[key] ?: 1
+            val seq = (backupSeenByKey[key] ?: 0) + 1
+            backupSeenByKey[key] = seq
+
+            val displayGroup = if (totalForKey > 1) "Backup • Server $seq" else "Backup"
+            organizedBackups.add(
+                bk.copy(
+                    channelNumber = index + 1,
+                    groupTitle = displayGroup
+                )
+            )
+        }
+
+        return ChannelGroupingResult(
+            realChannels = mergedReals,
+            backupChannels = organizedBackups,
+            backupUrlsByChannelId = mirrorMap
+        )
+    }
+
+    fun isBackupChannel(channel: ChannelEntity): Boolean {
+        return backupGroupRegex.containsMatchIn(channel.groupTitle) ||
+            backupNameRegex.containsMatchIn(channel.name) ||
+            trailingServerRegex.containsMatchIn(channel.name)
+    }
+
+    private fun normalizeChannelKey(name: String, streamUrl: String): String {
+        val cleaned = name
+            .replace(trailingServerRegex, "")
+            .replace(backupNameRegex, "")
+            .trim()
+            .lowercase()
+        return cleaned.ifEmpty { streamUrl.trim() }
     }
 }

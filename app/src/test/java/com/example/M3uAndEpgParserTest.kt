@@ -5,6 +5,7 @@ import com.example.data.local.EpgProgramEntity
 import com.example.data.parser.CatchUpUrlBuilder
 import com.example.data.parser.M3uParser
 import com.example.data.parser.XmltvParser
+import com.example.ui.ChannelOrganizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,5 +66,44 @@ class M3uAndEpgParserTest {
     fun parsesXmltvTimestamp() {
         val ts = XmltvParser.parseXmltvTime("20261201143000 +0000")
         assertTrue(ts > 0L)
+    }
+
+    @Test
+    fun deduplicatesIdenticalStreamUrls() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 group-title="Sports",Sports HD
+            https://cdn.example.com/live/sports1.m3u8
+            #EXTINF:-1 group-title="Sports",Sports HD Duplicate
+            https://cdn.example.com/live/sports1.m3u8
+            #EXTINF:-1 group-title="News",News HD
+            https://cdn.example.com/live/news.m3u8
+        """.trimIndent()
+
+        val parsed = M3uParser.parseText(m3u)
+        assertEquals(2, parsed.channels.size)
+        assertEquals("Sports HD", parsed.channels[0].name)
+        assertEquals("News HD", parsed.channels[1].name)
+    }
+
+    @Test
+    fun separatesRealChannelsFromBackupChannels() {
+        val raw = listOf(
+            ChannelEntity(id = 1, playlistId = 1, name = "Ananda TV", groupTitle = "Bangladesh", streamUrl = "https://cdn.example.com/ananda/main.m3u8"),
+            ChannelEntity(id = 2, playlistId = 1, name = "Ananda TV", groupTitle = "Backup", streamUrl = "https://cdn.example.com/ananda/b1.m3u8"),
+            ChannelEntity(id = 3, playlistId = 1, name = "Ananda TV", groupTitle = "Backup", streamUrl = "https://cdn.example.com/ananda/b2.m3u8"),
+            ChannelEntity(id = 4, playlistId = 1, name = "Somoy TV", groupTitle = "News", streamUrl = "https://cdn.example.com/somoy/main.m3u8"),
+            ChannelEntity(id = 5, playlistId = 1, name = "Somoy TV Backup", groupTitle = "News", streamUrl = "https://cdn.example.com/somoy/b1.m3u8")
+        )
+
+        val result = ChannelOrganizer.separateRealAndBackupChannels(raw)
+        assertEquals(2, result.realChannels.size)
+        assertEquals(3, result.backupChannels.size)
+        assertEquals(listOf("Ananda TV", "Somoy TV"), result.realChannels.map { it.name })
+        assertEquals("Backup • Server 1", result.backupChannels[0].groupTitle)
+        assertEquals("Backup • Server 2", result.backupChannels[1].groupTitle)
+        assertEquals("Backup", result.backupChannels[2].groupTitle)
+        assertEquals(3, result.backupUrlsByChannelId[1L]?.size)
+        assertEquals(2, result.backupUrlsByChannelId[4L]?.size)
     }
 }

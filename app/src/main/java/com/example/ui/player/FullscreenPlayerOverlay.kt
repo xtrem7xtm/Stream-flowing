@@ -48,17 +48,19 @@ import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -93,6 +95,7 @@ import com.example.player.TrackOption
 import com.example.ui.components.CatchUpBadge
 import com.example.ui.components.ChannelLogoBox
 import com.example.ui.components.LiveBadge
+import com.example.ui.components.MorphingStreamLoader
 import com.example.ui.components.SignalStatChip
 import com.example.ui.components.TvFocusCard
 import com.example.ui.components.TvFocusIconButton
@@ -132,8 +135,10 @@ fun FullscreenPlayerOverlay(
     onRetry: () -> Unit,
     onCycleAspectRatio: () -> Unit,
     onEnterPip: (() -> Unit)?,
+    onSwitchServer: () -> Unit,
     onSelectBufferProfile: (BufferProfile) -> Unit,
     onSelectQualityCap: (VideoQualityCap) -> Unit,
+    onSelectVideoTrack: (TrackOption?) -> Unit,
     onSelectAudioTrack: (TrackOption) -> Unit,
     onSelectSubtitleTrack: (TrackOption?) -> Unit
 ) {
@@ -244,42 +249,12 @@ fun FullscreenPlayerOverlay(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Buffering / Reconnecting Center Indicator
-        if (playerState.isBuffering || playerState.isReconnecting) {
-            Surface(
-                color = ObsidianBg.copy(alpha = 0.82f),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+        // Compact YouTube-sized Play-Store-style morphing loader (zero verbose text)
+        if ((playerState.isBuffering || playerState.isReconnecting) && playerState.errorMessage == null) {
+            MorphingStreamLoader(
+                size = 44.dp,
                 modifier = Modifier.align(Alignment.Center)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    CircularProgressIndicator(
-                        color = ElectricCyan,
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column {
-                        Text(
-                            text = if (playerState.isReconnecting) {
-                                "Reconnecting stream (Attempt ${playerState.reconnectAttempt}/3)..."
-                            } else {
-                                "Buffering high-speed stream..."
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = TextPrimary
-                        )
-                        Text(
-                            text = preferences.bufferProfile.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ElectricCyan
-                        )
-                    }
-                }
-            }
+            )
         }
 
         // Error State Overlay
@@ -411,6 +386,21 @@ fun FullscreenPlayerOverlay(
                                         text = "BUF ${playerState.bufferedSeconds}s",
                                         accent = SignalEmerald
                                     )
+                                    if (playerState.totalServers > 1) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.5f)),
+                                            modifier = Modifier.clickable(onClick = onSwitchServer)
+                                        ) {
+                                            Text(
+                                                text = "Server ${playerState.activeServerIndex + 1}/${playerState.totalServers}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ElectricCyan,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -632,10 +622,16 @@ fun FullscreenPlayerOverlay(
                     .windowInsetsPadding(WindowInsets.safeDrawing)
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
+                    var drawerSearch by remember { mutableStateOf("") }
+                    val drawerChannels = remember(channels, drawerSearch) {
+                        val q = drawerSearch.trim()
+                        if (q.isEmpty()) channels
+                        else channels.filter { it.name.contains(q, ignoreCase = true) }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
+                            .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -648,12 +644,39 @@ fun FullscreenPlayerOverlay(
                             Icon(Icons.Default.Close, contentDescription = "Close Drawer", tint = TextSecondary)
                         }
                     }
+                    OutlinedTextField(
+                        value = drawerSearch,
+                        onValueChange = { drawerSearch = it },
+                        placeholder = { Text("Search channel name...", color = TextSecondary) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = ElectricCyan) },
+                        trailingIcon = {
+                            if (drawerSearch.isNotEmpty()) {
+                                IconButton(onClick = { drawerSearch = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear", tint = TextSecondary)
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ElectricCyan,
+                            unfocusedBorderColor = SubtleBorder,
+                            focusedContainerColor = ObsidianBg,
+                            unfocusedContainerColor = ObsidianBg,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .testTag("drawer_search_input")
+                    )
                     LazyColumn(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.focusRequester(drawerFocusRequester)
                     ) {
-                        items(channels, key = { it.id }) { item ->
+                        items(drawerChannels, key = { it.id }) { item ->
                             val isSelected = item.id == channel?.id
                             TvFocusCard(
                                 onClick = {
@@ -705,12 +728,14 @@ fun FullscreenPlayerOverlay(
         if (streamOptionsOpen) {
             StreamOptionsDialog(
                 preferences = preferences,
+                videoTracks = playerState.videoTracks,
                 audioTracks = playerState.audioTracks,
                 subtitleTracks = playerState.subtitleTracks,
                 onDismiss = { streamOptionsOpen = false },
                 onSelectBufferProfile = onSelectBufferProfile,
                 onSelectQualityCap = onSelectQualityCap,
                 onCycleAspectRatio = onCycleAspectRatio,
+                onSelectVideoTrack = onSelectVideoTrack,
                 onSelectAudioTrack = onSelectAudioTrack,
                 onSelectSubtitleTrack = onSelectSubtitleTrack
             )
@@ -721,12 +746,14 @@ fun FullscreenPlayerOverlay(
 @Composable
 private fun StreamOptionsDialog(
     preferences: PlayerPreferences,
+    videoTracks: List<TrackOption>,
     audioTracks: List<TrackOption>,
     subtitleTracks: List<TrackOption>,
     onDismiss: () -> Unit,
     onSelectBufferProfile: (BufferProfile) -> Unit,
     onSelectQualityCap: (VideoQualityCap) -> Unit,
     onCycleAspectRatio: () -> Unit,
+    onSelectVideoTrack: (TrackOption?) -> Unit,
     onSelectAudioTrack: (TrackOption) -> Unit,
     onSelectSubtitleTrack: (TrackOption?) -> Unit
 ) {
@@ -804,6 +831,46 @@ private fun StreamOptionsDialog(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                         )
                     }
+                }
+
+                if (videoTracks.size > 1) {
+                    Text(
+                        text = "Stream Resolutions (This Channel)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ElectricCyan
+                    )
+                    TvFocusCard(
+                        onClick = { onSelectVideoTrack(null) },
+                        isSelected = false,
+                        containerColor = ObsidianBg
+                    ) {
+                        Text(
+                            text = "Auto (Follow Quality Cap)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                    videoTracks.forEach { vTrack ->
+                        TvFocusCard(
+                            onClick = { onSelectVideoTrack(vTrack) },
+                            isSelected = vTrack.isSelected,
+                            containerColor = if (vTrack.isSelected) CyanContainer else ObsidianBg
+                        ) {
+                            Text(
+                                text = vTrack.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (vTrack.isSelected) ElectricCyan else TextPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                } else if (videoTracks.size == 1) {
+                    Text(
+                        text = "Channel broadcasts single resolution (${videoTracks.first().label})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
                 }
 
                 Row(

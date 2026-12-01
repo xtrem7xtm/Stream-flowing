@@ -14,7 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddLink
-import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,9 +39,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import com.example.ui.theme.CyanContainer
+import com.example.ui.theme.AzureBlue
 import com.example.ui.theme.DeepSlateSurface
 import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.ElevatedCardSurface
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SubtleBorder
 import com.example.ui.theme.TextPrimary
@@ -53,8 +53,7 @@ fun AddPlaylistDialog(
     onDismiss: () -> Unit,
     onAddUrl: (name: String, url: String, epgUrl: String?) -> Unit,
     onAddRawText: (name: String, rawText: String, epgUrl: String?) -> Unit,
-    onPickLocalFile: (name: String, epgUrl: String?) -> Unit,
-    onLoadPublicTest: () -> Unit
+    onPickLocalFile: (name: String, epgUrl: String?) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var playlistName by remember { mutableStateOf("") }
@@ -74,37 +73,37 @@ fun AddPlaylistDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(20.dp),
             color = DeepSlateSurface,
             border = BorderStroke(1.dp, SubtleBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
-                    .padding(20.dp)
+                    .padding(22.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
-                    text = "Add IPTV Playlist",
+                    text = "Add Playlist",
                     style = MaterialTheme.typography.headlineSmall,
                     color = TextPrimary
                 )
                 Text(
-                    text = "Add unlimited M3U / M3U8 links, local playlist files, or direct stream URLs.",
+                    text = "Import unlimited M3U / M3U8 links, local playlist files, or direct stream URLs.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
 
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    listOf("M3U URL", "Paste Text", "M3U File").forEachIndexed { index, label ->
+                    listOf("URL", "Paste M3U", "Local File").forEachIndexed { index, label ->
                         SegmentedButton(
                             selected = selectedTab == index,
                             onClick = { selectedTab = index },
                             shape = SegmentedButtonDefaults.itemShape(index = index, count = 3),
                             colors = SegmentedButtonDefaults.colors(
-                                activeContainerColor = CyanContainer,
-                                activeContentColor = ElectricCyan,
+                                activeContainerColor = AzureBlue,
+                                activeContentColor = TextPrimary,
                                 inactiveContainerColor = ObsidianBg,
                                 inactiveContentColor = TextSecondary
                             )
@@ -118,7 +117,7 @@ fun AddPlaylistDialog(
                     value = playlistName,
                     onValueChange = { playlistName = it },
                     label = { Text("Playlist Name (Optional)") },
-                    placeholder = { Text("e.g. Sports HD, Home TV") },
+                    placeholder = { Text("e.g. Live TV, Sports HD") },
                     singleLine = true,
                     colors = fieldColors,
                     modifier = Modifier
@@ -163,7 +162,8 @@ fun AddPlaylistDialog(
                                 )
                                 onDismiss()
                             },
-                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.6f)),
+                            border = BorderStroke(1.dp, SubtleBorder),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp)
@@ -171,7 +171,7 @@ fun AddPlaylistDialog(
                         ) {
                             Icon(Icons.Default.FolderOpen, contentDescription = null, tint = ElectricCyan)
                             Spacer(Modifier.width(8.dp))
-                            Text("Choose .m3u / .m3u8 File from Device", color = TextPrimary)
+                            Text("Choose .m3u / .m3u8 File", color = TextPrimary)
                         }
                     }
                 }
@@ -179,7 +179,7 @@ fun AddPlaylistDialog(
                 OutlinedTextField(
                     value = epgUrl,
                     onValueChange = { epgUrl = it },
-                    label = { Text("XMLTV EPG Guide URL (Optional)") },
+                    label = { Text("XMLTV EPG URL (Optional)") },
                     placeholder = { Text("https://example.com/epg.xml.gz") },
                     singleLine = true,
                     colors = fieldColors,
@@ -187,21 +187,6 @@ fun AddPlaylistDialog(
                         .fillMaxWidth()
                         .testTag("playlist_epg_input")
                 )
-
-                OutlinedButton(
-                    onClick = {
-                        onLoadPublicTest()
-                        onDismiss()
-                    },
-                    border = BorderStroke(1.dp, SubtleBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                ) {
-                    Icon(Icons.Default.Code, contentDescription = null, tint = ElectricCyan)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Try Free Public Legal HLS Test Streams", color = TextSecondary)
-                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -233,16 +218,17 @@ fun AddPlaylistDialog(
                             enabled = (selectedTab == 0 && playlistUrl.isNotBlank()) ||
                                 (selectedTab == 1 && rawM3uText.isNotBlank()),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = ElectricCyan,
-                                contentColor = ObsidianBg
+                                containerColor = AzureBlue,
+                                contentColor = TextPrimary
                             ),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .height(48.dp)
                                 .testTag("confirm_add_playlist_button")
                         ) {
                             Icon(Icons.Default.AddLink, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Load Channels", fontWeight = FontWeight.Bold)
+                            Text("Load Playlist", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

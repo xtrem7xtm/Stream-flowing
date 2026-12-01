@@ -21,44 +21,49 @@ enum class BufferProfile(
     val minBufferMs: Int,
     val maxBufferMs: Int,
     val bufferForPlaybackMs: Int,
-    val bufferForPlaybackAfterRebufferMs: Int
+    val bufferForPlaybackAfterRebufferMs: Int,
+    val liveTargetOffsetMs: Long
 ) {
     TURBO_LIVE(
         label = "Turbo Live",
-        description = "Instant channel zapping & ultra-low latency for fast Wi-Fi",
-        minBufferMs = 2_500,
-        maxBufferMs = 15_000,
-        bufferForPlaybackMs = 600,
-        bufferForPlaybackAfterRebufferMs = 1_200
+        description = "Instant channel zapping & low latency for fast Wi-Fi",
+        minBufferMs = 4_000,
+        maxBufferMs = 20_000,
+        bufferForPlaybackMs = 650,
+        bufferForPlaybackAfterRebufferMs = 1_500,
+        liveTargetOffsetMs = 5_000L
     ),
     BALANCED(
         label = "Balanced Smart",
         description = "Fast startup with resilient adaptive buffering",
-        minBufferMs = 8_000,
-        maxBufferMs = 30_000,
+        minBufferMs = 12_000,
+        maxBufferMs = 40_000,
         bufferForPlaybackMs = 1_500,
-        bufferForPlaybackAfterRebufferMs = 3_000
+        bufferForPlaybackAfterRebufferMs = 3_000,
+        liveTargetOffsetMs = 10_000L
     ),
     ANTI_FREEZE(
         label = "Anti-Freeze (Slow Net)",
         description = "Deep buffer & smooth adaptive recovery for unstable connections",
-        minBufferMs = 18_000,
-        maxBufferMs = 60_000,
-        bufferForPlaybackMs = 3_000,
-        bufferForPlaybackAfterRebufferMs = 5_500
+        minBufferMs = 25_000,
+        maxBufferMs = 75_000,
+        bufferForPlaybackMs = 2_500,
+        bufferForPlaybackAfterRebufferMs = 5_000,
+        liveTargetOffsetMs = 18_000L
     )
 }
 
 enum class VideoQualityCap(
     val label: String,
     val maxWidth: Int,
-    val maxHeight: Int
+    val maxHeight: Int,
+    val maxBitrate: Int
 ) {
-    AUTO("Auto (Adaptive ABR)", Int.MAX_VALUE, Int.MAX_VALUE),
-    HD_1080("Max 1080p Full HD", 1920, 1080),
-    HD_720("Max 720p HD", 1280, 720),
-    SD_480("Max 480p (Save Data)", 854, 480),
-    LOW_360("Max 360p (Ultra Weak Net)", 640, 360)
+    AUTO("Auto (Adaptive ABR)", Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE),
+    HD_1080("Max 1080p Full HD", 2560, 1080, 6_500_000),
+    HD_720("Max 720p HD", 1920, 720, 3_200_000),
+    SD_480("Max 480p (Save Data)", 1280, 480, 1_500_000),
+    LOW_360("Max 360p (Ultra Weak Net)", 960, 360, 800_000)
 }
 
 enum class AspectRatioMode(val label: String) {

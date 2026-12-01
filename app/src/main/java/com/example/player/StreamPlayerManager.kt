@@ -19,7 +19,9 @@ import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import com.example.data.local.BufferProfile
 import com.example.data.local.ChannelEntity
 import com.example.data.local.EpgProgramEntity
@@ -56,8 +58,11 @@ data class PlayerUiState(
     val catchUpProgramTitle: String? = null,
     val audioTracks: List<TrackOption> = emptyList(),
     val subtitleTracks: List<TrackOption> = emptyList(),
+    val videoTracks: List<TrackOption> = emptyList(),
     val isMuted: Boolean = false,
-    val playbackSpeed: Float = 1.0f
+    val playbackSpeed: Float = 1.0f,
+    val activeServerIndex: Int = 0,
+    val totalServers: Int = 1
 )
 
 @OptIn(UnstableApi::class)
@@ -72,17 +77,27 @@ class StreamPlayerManager(
     private var currentBufferProfile = BufferProfile.BALANCED
     private var currentQualityCap = VideoQualityCap.AUTO
     private var autoReconnectEnabled = true
+    private var currentServerUrls: List<String> = emptyList()
+    private var currentServerIdx: Int = 0
 
     private var trackSelector: DefaultTrackSelector = createTrackSelector(currentQualityCap)
     private var _exoPlayer: ExoPlayer? = null
 
-    val player: ExoPlayer
-        get() {
-            if (_exoPlayer == null) {
-                _exoPlayer = buildPlayer(currentBufferProfile, trackSelector)
-            }
-            return _exoPlayer!!
+    private fun getOrCreatePlayer(): ExoPlayer {
+        if (_exoPlayer == null) {
+            _exoPlayer = buildPlayer(currentBufferProfile, trackSelector)
         }
+        return _exoPlayer!!
+    }
+
+    private val _playerFlow: MutableStateFlow<ExoPlayer> by lazy {
+        MutableStateFlow(getOrCreatePlayer())
+    }
+    val playerFlow: StateFlow<ExoPlayer>
+        get() = _playerFlow.asStateFlow()
+
+    val player: ExoPlayer
+        get() = getOrCreatePlayer()
 
     private val telemetryRunnable = object : Runnable {
         override fun run() {
@@ -121,11 +136,19 @@ class StreamPlayerManager(
     }
 
     private fun createTrackSelector(qualityCap: VideoQualityCap): DefaultTrackSelector {
-        return DefaultTrackSelector(context).apply {
+        val adaptiveFactory = AdaptiveTrackSelection.Factory(
+            /* minDurationForQualityIncreaseMs = */ 15_000,
+            /* maxDurationForQualityDecreaseMs = */ 6_000,
+            /* minDurationToRetainAfterDiscardMs = */ 15_000,
+            /* bandwidthFraction = */ 0.70f
+        )
+        return DefaultTrackSelector(context, adaptiveFactory).apply {
             parameters = buildUponParameters()
                 .setMaxVideoSize(qualityCap.maxWidth, qualityCap.maxHeight)
+                .setMaxVideoBitrate(qualityCap.maxBitrate)
                 .setAllowVideoMixedMimeTypeAdaptiveness(true)
                 .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .setExceedVideoConstraintsIfNecessary(true)
                 .build()
         }
     }
@@ -145,19 +168,23 @@ class StreamPlayerManager(
                 bufferProfile.bufferForPlaybackMs,
                 bufferProfile.bufferForPlaybackAfterRebufferMs
             )
+            .setBackBuffer(15_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         return ExoPlayer.Builder(context)
             .setTrackSelector(selector)
             .setLoadControl(loadControl)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(dataSourceFactory)
-                    .setLiveTargetOffsetMs(4_000)
+                    .setLiveTargetOffsetMs(bufferProfile.liveTargetOffsetMs)
+                    .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
             )
             .setLivePlaybackSpeedControl(
                 DefaultLivePlaybackSpeedControl.Builder()
-                    .setFallbackMaxPlaybackSpeed(1.04f)
+                    .setFallbackMaxPlaybackSpeed(1.03f)
+                    .setFallbackMinPlaybackSpeed(0.97f)
                     .build()
             )
             .build()
@@ -194,9 +221,27 @@ class StreamPlayerManager(
         override fun onTracksChanged(tracks: Tracks) {
             val audioList = mutableListOf<TrackOption>()
             val subtitleList = mutableListOf<TrackOption>()
+            val videoList = mutableListOf<TrackOption>()
 
             tracks.groups.forEachIndexed { groupIdx, group ->
                 when (group.type) {
+                    C.TRACK_TYPE_VIDEO -> {
+                        for (i in 0 until group.length) {
+                            if (group.isTrackSupported(i)) {
+                                val fmt = group.getTrackFormat(i)
+                                val resLabel = if (fmt.height > 0) "${fmt.height}p" else "Stream ${i + 1}"
+                                val kbps = if (fmt.bitrate > 0) " • ${fmt.bitrate / 1000} kbps" else ""
+                                videoList.add(
+                                    TrackOption(
+                                        groupIndex = groupIdx,
+                                        trackIndex = i,
+                                        label = "$resLabel$kbps",
+                                        isSelected = group.isTrackSelected(i)
+                                    )
+                                )
+                            }
+                        }
+                    }
                     C.TRACK_TYPE_AUDIO -> {
                         for (i in 0 until group.length) {
                             if (group.isTrackSupported(i)) {
@@ -234,7 +279,13 @@ class StreamPlayerManager(
             }
 
             _state.update {
-                it.copy(audioTracks = audioList, subtitleTracks = subtitleList)
+                it.copy(
+                    audioTracks = audioList,
+                    subtitleTracks = subtitleList,
+                    videoTracks = videoList.sortedByDescending { opt ->
+                        opt.label.substringBefore('p').toIntOrNull() ?: 0
+                    }
+                )
             }
         }
 
@@ -256,7 +307,30 @@ class StreamPlayerManager(
                     )
                 }
                 mainHandler.removeCallbacks(reconnectRunnable)
-                mainHandler.postDelayed(reconnectRunnable, nextAttempt * 1500L)
+                mainHandler.postDelayed(reconnectRunnable, nextAttempt * 1000L)
+            } else if (currentServerIdx + 1 < currentServerUrls.size && !_state.value.isCatchUpMode) {
+                // Auto-failover to next backup mirror URL
+                val ch = _state.value.currentChannel
+                if (ch != null) {
+                    currentServerIdx += 1
+                    val nextUrl = currentServerUrls[currentServerIdx]
+                    _state.update {
+                        it.copy(
+                            activeServerIndex = currentServerIdx,
+                            reconnectAttempt = 0,
+                            isReconnecting = true,
+                            errorMessage = null
+                        )
+                    }
+                    prepareStream(
+                        channel = ch,
+                        streamUrl = nextUrl,
+                        isCatchUp = false,
+                        catchUpTitle = null,
+                        resetReconnectCount = true
+                    )
+                    return
+                }
             } else {
                 _state.update {
                     it.copy(
@@ -269,10 +343,42 @@ class StreamPlayerManager(
         }
     }
 
-    fun playChannel(channel: ChannelEntity) {
+    fun playChannel(channel: ChannelEntity, backupUrls: List<String> = emptyList()) {
+        val urls = buildList {
+            add(channel.streamUrl)
+            backupUrls.forEach { if (it != channel.streamUrl && it.isNotBlank()) add(it) }
+        }.distinct()
+        currentServerUrls = urls
+        currentServerIdx = 0
+        _state.update {
+            it.copy(
+                activeServerIndex = 0,
+                totalServers = urls.size
+            )
+        }
         prepareStream(
             channel = channel,
-            streamUrl = channel.streamUrl,
+            streamUrl = urls.first(),
+            isCatchUp = false,
+            catchUpTitle = null,
+            resetReconnectCount = true
+        )
+    }
+
+    fun switchServer() {
+        val ch = _state.value.currentChannel ?: return
+        if (currentServerUrls.size <= 1) return
+        currentServerIdx = (currentServerIdx + 1) % currentServerUrls.size
+        val nextUrl = currentServerUrls[currentServerIdx]
+        _state.update {
+            it.copy(
+                activeServerIndex = currentServerIdx,
+                totalServers = currentServerUrls.size
+            )
+        }
+        prepareStream(
+            channel = ch,
+            streamUrl = nextUrl,
             isCatchUp = false,
             catchUpTitle = null,
             resetReconnectCount = true
@@ -336,6 +442,7 @@ class StreamPlayerManager(
             .setUri(streamUrl)
             .setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(currentBufferProfile.liveTargetOffsetMs)
                     .setMaxPlaybackSpeed(1.03f)
                     .setMinPlaybackSpeed(0.97f)
                     .build()
@@ -356,7 +463,9 @@ class StreamPlayerManager(
                 .setDefaultRequestProperties(headers)
             val customFactory = DefaultMediaSourceFactory(
                 DefaultDataSource.Factory(context, customHttp)
-            ).setLiveTargetOffsetMs(4_000)
+            )
+                .setLiveTargetOffsetMs(currentBufferProfile.liveTargetOffsetMs)
+                .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
             p.setMediaSource(customFactory.createMediaSource(itemBuilder.build()))
         } else {
             p.setMediaItem(itemBuilder.build())
@@ -373,11 +482,18 @@ class StreamPlayerManager(
         val activeUrl = _state.value.activeStreamUrl
         val isCatchUp = _state.value.isCatchUpMode
         val catchUpTitle = _state.value.catchUpProgramTitle
+        val wasMuted = _state.value.isMuted
+        val prevSpeed = _state.value.playbackSpeed
 
         _exoPlayer?.removeListener(playerListener)
         _exoPlayer?.release()
         trackSelector = createTrackSelector(currentQualityCap)
-        _exoPlayer = buildPlayer(profile, trackSelector)
+        val newPlayer = buildPlayer(profile, trackSelector).apply {
+            volume = if (wasMuted) 0f else 1f
+            if (prevSpeed != 1.0f) setPlaybackSpeed(prevSpeed)
+        }
+        _exoPlayer = newPlayer
+        _playerFlow.value = newPlayer
 
         if (currentCh != null && activeUrl != null) {
             prepareStream(currentCh, activeUrl, isCatchUp, catchUpTitle, resetReconnectCount = true)
@@ -387,7 +503,21 @@ class StreamPlayerManager(
     fun applyQualityCap(cap: VideoQualityCap) {
         currentQualityCap = cap
         trackSelector.parameters = trackSelector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .setMaxVideoSize(cap.maxWidth, cap.maxHeight)
+            .setMaxVideoBitrate(cap.maxBitrate)
+            .build()
+    }
+
+    fun selectVideoTrack(option: TrackOption?) {
+        val p = _exoPlayer ?: return
+        if (option == null) {
+            applyQualityCap(currentQualityCap)
+            return
+        }
+        val group = p.currentTracks.groups.getOrNull(option.groupIndex) ?: return
+        trackSelector.parameters = trackSelector.buildUponParameters()
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, option.trackIndex))
             .build()
     }
 

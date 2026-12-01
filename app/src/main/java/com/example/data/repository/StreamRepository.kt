@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -29,12 +30,20 @@ class StreamRepository(
     private val epgDao: EpgDao
 ) {
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 12
+            }
+        )
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .followSslRedirects(true)
-        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
         .build()
 
     fun observePlaylists(): Flow<List<PlaylistEntity>> = playlistDao.observeAllPlaylists()
@@ -62,15 +71,33 @@ class StreamRepository(
             }
 
             val resolvedEpgUrl = customEpgUrl?.takeIf { it.isNotBlank() } ?: parsed.epgUrl
-            val playlist = PlaylistEntity(
-                name = name.ifBlank { inferPlaylistName(normalizedUrl) },
-                sourceUrl = normalizedUrl,
-                epgUrl = resolvedEpgUrl,
-                channelCount = channels.size,
-                lastSyncedAt = System.currentTimeMillis(),
-                isActive = true
-            )
-            val playlistId = playlistDao.insertPlaylist(playlist)
+            val existing = playlistDao.getPlaylistBySourceUrl(normalizedUrl)
+            val playlistId: Long
+            val savedPlaylist: PlaylistEntity
+
+            if (existing != null) {
+                savedPlaylist = existing.copy(
+                    name = name.ifBlank { existing.name },
+                    epgUrl = resolvedEpgUrl ?: existing.epgUrl,
+                    channelCount = channels.size,
+                    lastSyncedAt = System.currentTimeMillis(),
+                    isActive = true
+                )
+                playlistDao.updatePlaylist(savedPlaylist)
+                playlistId = existing.id
+            } else {
+                val newPlaylist = PlaylistEntity(
+                    name = name.ifBlank { inferPlaylistName(normalizedUrl) },
+                    sourceUrl = normalizedUrl,
+                    epgUrl = resolvedEpgUrl,
+                    channelCount = channels.size,
+                    lastSyncedAt = System.currentTimeMillis(),
+                    isActive = true
+                )
+                playlistId = playlistDao.insertPlaylist(newPlaylist)
+                savedPlaylist = newPlaylist.copy(id = playlistId)
+            }
+
             channelDao.replacePlaylistChannels(
                 playlistId = playlistId,
                 channels = channels.map { it.toEntity(playlistId) }
@@ -80,7 +107,7 @@ class StreamRepository(
                 runCatching { syncEpgFromUrlInternal(resolvedEpgUrl) }
             }
 
-            playlist.copy(id = playlistId)
+            savedPlaylist
         }
     }
 
@@ -174,159 +201,6 @@ class StreamRepository(
     suspend fun syncEpgFromUrl(epgUrl: String): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             syncEpgFromUrlInternal(normalizeStreamOrPlaylistUrl(epgUrl))
-        }
-    }
-
-    suspend fun loadPublicTestStreamsPlaylist(): Result<PlaylistEntity> = withContext(Dispatchers.IO) {
-        runCatching {
-            // Public legal open-source HLS adaptive test streams + live clock test channels with EPG & catch-up demo schedule
-            val publicChannels = listOf(
-                ParsedM3uChannel(
-                    name = "Mux Adaptive Live Demo",
-                    streamUrl = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
-                    groupTitle = "Featured 4K/HD",
-                    logoUrl = null,
-                    tvgId = "mux.demo.hd",
-                    tvgName = "Mux Adaptive Live Demo",
-                    channelNumber = 1,
-                    catchupType = "default",
-                    catchupDays = 3,
-                    catchupSource = null,
-                    userAgent = null,
-                    referrer = null
-                ),
-                ParsedM3uChannel(
-                    name = "Unified Live Timecode",
-                    streamUrl = "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8",
-                    groupTitle = "Cinema & Sci-Fi",
-                    logoUrl = null,
-                    tvgId = "unified.cinema.1",
-                    tvgName = "Unified Live Timecode",
-                    channelNumber = 2,
-                    catchupType = "default",
-                    catchupDays = 3,
-                    catchupSource = null,
-                    userAgent = null,
-                    referrer = null
-                ),
-                ParsedM3uChannel(
-                    name = "Apple Bipbop Multi-Audio",
-                    streamUrl = "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8",
-                    groupTitle = "Tech & Broadcast",
-                    logoUrl = null,
-                    tvgId = "apple.bipbop.1",
-                    tvgName = "Apple Bipbop Multi-Audio",
-                    channelNumber = 3,
-                    catchupType = "shift",
-                    catchupDays = 7,
-                    catchupSource = null,
-                    userAgent = null,
-                    referrer = null
-                ),
-                ParsedM3uChannel(
-                    name = "Google Angel One Multi-Track",
-                    streamUrl = "https://storage.googleapis.com/shaka-demo-assets/angel-one-hls/hls.m3u8",
-                    groupTitle = "Cinema & Sci-Fi",
-                    logoUrl = null,
-                    tvgId = "shaka.angel.1",
-                    tvgName = "Google Angel One Multi-Track",
-                    channelNumber = 4,
-                    catchupType = null,
-                    catchupDays = 0,
-                    catchupSource = null,
-                    userAgent = null,
-                    referrer = null
-                ),
-                ParsedM3uChannel(
-                    name = "Sintel Open Cinema HD",
-                    streamUrl = "https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8",
-                    groupTitle = "Animation & Family",
-                    logoUrl = null,
-                    tvgId = "sintel.family.1",
-                    tvgName = "Sintel Open Cinema HD",
-                    channelNumber = 5,
-                    catchupType = "default",
-                    catchupDays = 2,
-                    catchupSource = null,
-                    userAgent = null,
-                    referrer = null
-                )
-            )
-            val playlist = PlaylistEntity(
-                name = "Public Legal HLS Test Pack",
-                sourceUrl = "preset://public-hls-demo",
-                epgUrl = null,
-                channelCount = publicChannels.size,
-                lastSyncedAt = System.currentTimeMillis(),
-                isActive = true
-            )
-            val id = playlistDao.insertPlaylist(playlist)
-            channelDao.replacePlaylistChannels(id, publicChannels.map { it.toEntity(id) })
-
-            // Seed real time-aligned guide blocks for the public test channels so EPG & Catch-Up can be explored immediately
-            val now = System.currentTimeMillis()
-            val hour = 3_600_000L
-            val roundedHour = (now / hour) * hour
-            val sampleGuide = listOf(
-                EpgProgramEntity(
-                    channelTvgId = "mux.demo.hd",
-                    title = "Previous Broadcast: Big Buck Bunny Replay",
-                    description = "Catch-up archived adaptive stream session.",
-                    category = "Animation",
-                    startTimeMs = roundedHour - hour,
-                    endTimeMs = roundedHour
-                ),
-                EpgProgramEntity(
-                    channelTvgId = "mux.demo.hd",
-                    title = "Live Adaptive ABR Showcase",
-                    description = "Multi-bitrate HLS demonstration with instant resolution scaling.",
-                    category = "Featured",
-                    startTimeMs = roundedHour,
-                    endTimeMs = roundedHour + hour
-                ),
-                EpgProgramEntity(
-                    channelTvgId = "mux.demo.hd",
-                    title = "Late Night Cinema Feed",
-                    description = "Continuous HLS broadcast test programming.",
-                    category = "Featured",
-                    startTimeMs = roundedHour + hour,
-                    endTimeMs = roundedHour + 2 * hour
-                ),
-                EpgProgramEntity(
-                    channelTvgId = "unified.cinema.1",
-                    title = "Sci-Fi Classics: Tears of Steel (Replay)",
-                    description = "Available via Catch-Up TV replay.",
-                    category = "Sci-Fi",
-                    startTimeMs = roundedHour - hour,
-                    endTimeMs = roundedHour
-                ),
-                EpgProgramEntity(
-                    channelTvgId = "unified.cinema.1",
-                    title = "Tears of Steel — Live Cinema Feed",
-                    description = "Blender Foundation open-source sci-fi short in 1080p.",
-                    category = "Movies",
-                    startTimeMs = roundedHour,
-                    endTimeMs = roundedHour + hour
-                ),
-                EpgProgramEntity(
-                    channelTvgId = "apple.bipbop.1",
-                    title = "Broadcast Timecode & Multi-Audio",
-                    description = "fMP4 HLS reference broadcast with multiple audio & subtitle tracks.",
-                    category = "Tech",
-                    startTimeMs = roundedHour,
-                    endTimeMs = roundedHour + hour
-                ),
-                EpgProgramEntity(
-                    channelTvgId = "sintel.family.1",
-                    title = "Sintel — Open Movie Showcase",
-                    description = "High-definition open cinema stream.",
-                    category = "Family",
-                    startTimeMs = roundedHour,
-                    endTimeMs = roundedHour + hour
-                )
-            )
-            epgDao.insertPrograms(sampleGuide)
-            playlist.copy(id = id)
         }
     }
 

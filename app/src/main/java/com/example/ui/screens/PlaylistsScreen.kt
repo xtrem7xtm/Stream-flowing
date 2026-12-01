@@ -62,7 +62,6 @@ fun PlaylistsScreen(
     playlists: List<PlaylistEntity>,
     onOpenAddPlaylist: () -> Unit,
     onOpenFileImport: () -> Unit,
-    onLoadPublicTest: () -> Unit,
     onSyncPlaylist: (Long) -> Unit,
     onToggleActive: (PlaylistEntity) -> Unit,
     onDeletePlaylist: (PlaylistEntity) -> Unit,
@@ -71,7 +70,7 @@ fun PlaylistsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(
@@ -81,12 +80,12 @@ fun PlaylistsScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Unlimited Playlists",
+                    text = "Playlists",
                     style = MaterialTheme.typography.headlineMedium,
                     color = TextPrimary
                 )
                 Text(
-                    text = "${playlists.size} playlists configured • Add as many M3U/M3U8 sources as you like",
+                    text = "${playlists.size} sources configured",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -94,16 +93,17 @@ fun PlaylistsScreen(
             Button(
                 onClick = onOpenAddPlaylist,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = ElectricCyan,
-                    contentColor = ObsidianBg
+                    containerColor = com.example.ui.theme.AzureBlue,
+                    contentColor = TextPrimary
                 ),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("playlists_add_button")
             ) {
                 Icon(Icons.Default.Add, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text("Add Playlist", fontWeight = FontWeight.Bold)
+                Text("Add Playlist", fontWeight = FontWeight.SemiBold)
             }
         }
 
@@ -117,8 +117,7 @@ fun PlaylistsScreen(
                 EmptyPlaylistHero(
                     onAddPlaylistClick = onOpenAddPlaylist,
                     onImportFileClick = onOpenFileImport,
-                    onLoadPublicTestClick = onLoadPublicTest,
-                    modifier = Modifier.widthIn(max = 640.dp)
+                    modifier = Modifier.widthIn(max = 600.dp)
                 )
             }
         } else {

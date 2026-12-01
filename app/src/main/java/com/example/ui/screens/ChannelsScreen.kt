@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GridView
@@ -68,6 +69,7 @@ import com.example.ui.theme.TextSecondary
 @Composable
 fun ChannelsScreen(
     allChannels: List<ChannelEntity>,
+    backupChannels: List<ChannelEntity>,
     favoriteChannels: List<ChannelEntity>,
     recentChannels: List<ChannelEntity>,
     categories: List<CategorySummary>,
@@ -78,22 +80,20 @@ fun ChannelsScreen(
     onToggleFavorite: (ChannelEntity) -> Unit,
     onOpenAddPlaylist: () -> Unit,
     onOpenFileImport: () -> Unit,
-    onLoadPublicTest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (allChannels.isEmpty()) {
+    if (allChannels.isEmpty() && backupChannels.isEmpty()) {
         Box(
             modifier = modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(20.dp),
             contentAlignment = Alignment.Center
         ) {
             EmptyPlaylistHero(
                 onAddPlaylistClick = onOpenAddPlaylist,
                 onImportFileClick = onOpenFileImport,
-                onLoadPublicTestClick = onLoadPublicTest,
-                modifier = Modifier.widthIn(max = 640.dp)
+                modifier = Modifier.widthIn(max = 600.dp)
             )
         }
         return
@@ -102,17 +102,21 @@ fun ChannelsScreen(
     var isSectionsMode by remember { mutableStateOf(true) }
     var selectedGroup by remember { mutableStateOf("All Sections") }
 
-    val matchingChannels = remember(allChannels, searchQuery, selectedGroup) {
+    val matchingChannels = remember(allChannels, backupChannels, searchQuery, selectedGroup) {
         val q = searchQuery.trim()
-        allChannels.filter { ch ->
-            val groupOk = selectedGroup == "All Sections" ||
-                (selectedGroup == "Favorites" && ch.isFavorite) ||
-                (selectedGroup == "Catch-Up" && ch.supportsCatchUp) ||
-                ch.groupTitle.equals(selectedGroup, ignoreCase = true)
-            val searchOk = q.isEmpty() ||
-                ch.name.contains(q, ignoreCase = true) ||
-                ch.groupTitle.contains(q, ignoreCase = true)
-            groupOk && searchOk
+        val sourceList = when (selectedGroup) {
+            "Backup" -> backupChannels
+            "Favorites" -> (allChannels + backupChannels).filter { it.isFavorite }
+            "Catch-Up" -> allChannels.filter { it.supportsCatchUp }
+            "All Sections" -> allChannels.ifEmpty { backupChannels }
+            else -> allChannels.filter { it.groupTitle.equals(selectedGroup, ignoreCase = true) }
+        }
+        if (q.isEmpty()) {
+            sourceList
+        } else {
+            sourceList.filter { ch ->
+                ch.name.contains(q, ignoreCase = true)
+            }
         }
     }
 
@@ -138,7 +142,11 @@ fun ChannelsScreen(
                     color = TextPrimary
                 )
                 Text(
-                    text = "${allChannels.size} channels across ${categories.size} categories",
+                    text = if (backupChannels.isNotEmpty()) {
+                        "${allChannels.size} channels • ${backupChannels.size} backup separate"
+                    } else {
+                        "${allChannels.size} channels across ${categories.size} categories"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -169,8 +177,25 @@ fun ChannelsScreen(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
-            placeholder = { Text("Filter channels or categories...", color = TextSecondary) },
+            placeholder = { Text("Search channels by name...", color = TextSecondary) },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = ElectricCyan) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
+                        Text(
+                            text = "${matchingChannels.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ElectricCyan
+                        )
+                        IconButton(onClick = { onSearchQueryChange("") }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search", tint = TextSecondary)
+                        }
+                    }
+                }
+            },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -186,11 +211,14 @@ fun ChannelsScreen(
                 .testTag("channels_search_input")
         )
 
-        val filterChips = remember(categories) {
+        val filterChips = remember(categories, backupChannels.size) {
             buildList {
                 add("All Sections")
                 add("Favorites")
                 add("Catch-Up")
+                if (backupChannels.isNotEmpty()) {
+                    add("Backup")
+                }
                 categories.forEach { add(it.groupTitle) }
             }.distinct()
         }

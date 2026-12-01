@@ -19,6 +19,9 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlists WHERE id = :id")
     suspend fun getPlaylistById(id: Long): PlaylistEntity?
 
+    @Query("SELECT * FROM playlists WHERE sourceUrl = :sourceUrl LIMIT 1")
+    suspend fun getPlaylistBySourceUrl(sourceUrl: String): PlaylistEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
 
