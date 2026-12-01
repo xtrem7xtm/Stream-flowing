@@ -1,0 +1,6 @@
+{
+  "name": "StreamFlow",
+  "description": "High-speed IPTV live TV player supporting unlimited M3U playlists, EPG guide, catch-up TV, adaptive streaming, and remote-friendly TV navigation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
